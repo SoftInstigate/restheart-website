@@ -162,6 +162,46 @@ authService.switchTeam(teamId)  // POST /auth/switch-team
 After `switchTeam`, read the new team and role from the switch-team response, or call `GET /auth/teams` and take the entry with `active: true`.
 `GET /token` does not help here: it returns the username and the system roles, and no team.
 
+[#all-the-callers-teams]
+=== All the caller's teams: @teams
+
+Since 9.18.0. `@team` is the active team. `@teams` is every team the caller belongs to, read from the membership provider at every request.
+
+[options="header"]
+[cols="1,3"]
+|===
+|variable |value
+|`@teams`
+|an array of `{ _id, role }`, one for each team
+|`@teams._id`
+|the ids of all the caller's teams
+|`@teams.<role>`
+|the ids of the teams where the caller has that role, e.g. `@teams.owner`
+|===
+
+Use it when a client works in several teams at once, like an agent with an API key. The document keeps its team in a field, and the client names the team in the request.
+
+Reads see the documents of all the caller's teams. Changes are allowed only in the teams the caller owns:
+
+[source,json]
+----
+{
+  "readFilter":  { "team": { "$in": "@teams._id" } },
+  "writeFilter": { "team": { "$in": "@teams.owner" } }
+}
+----
+
+`writeFilter` does not cover an insert. On `POST`, check the team in the body with the predicate:
+
+[source]
+----
+in(value=@request.body.team, array=@teams.owner)
+----
+
+A body that is an array is refused by this rule. A caller in no team, or a failure reading the memberships, gives an empty array, which matches nothing. When a user leaves a team, or their role changes, the next request sees it.
+
+The name follows `team-claim-name`, with an `s`: with `team-claim-name: org` the variable is `@orgs`.
+
 === ACL considerations
 
 No manual ACL entries are needed for `/auth/teams` or `/auth/switch-team`.
