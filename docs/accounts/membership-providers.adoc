@@ -31,8 +31,8 @@ The built-in `DefaultMembershipProvider` is used automatically; custom implement
 | `isMember(userId, teamId)`
 | `POST /auth/invite` — duplicate-membership guard
 
-| `addMember(userId, teamId, role)`
-| `PATCH /auth/activate` (new users), `POST /auth/accept-invite` (existing users), OAuth callback (both paths)
+| `addMember(userId, teamId, role, appRoles)`
+| `PATCH /auth/activate` (new users), `POST /auth/accept-invite` (existing users), OAuth callback (both paths). Since 9.19.0; the default calls `addMember(userId, teamId, role)` and then `updateMemberAppRoles` when the invitation carries `appRoles`
 
 | `activeMembership(userId)`
 | JWT issuance after login, verification, activation, OAuth callback
@@ -48,6 +48,9 @@ The built-in `DefaultMembershipProvider` is used automatically; custom implement
 
 | `updateMemberRole(userId, teamId, newRole)`
 | `PATCH /auth/member-role`
+
+| `updateMemberAppRoles(userId, teamId, appRoles)`
+| `PATCH /auth/member-role` with `appRoles` (since 9.19.0)
 
 | `listTeamMembers(teamId)`
 | `GET /auth/team/members`
@@ -238,7 +241,7 @@ public class OrgMembershipProvider implements MembershipProvider {
         var orgId = user.org();                    // BsonObjectId from the user document
         var org   = myOrgCollection.find(orgId);
         var role  = org.memberRole(userId);
-        return Optional.of(new Membership(orgId, org.name(), role, true));
+        return Optional.of(new Membership(orgId, org.name(), null, role, true));
     }
 
     @Override
@@ -250,7 +253,7 @@ public class OrgMembershipProvider implements MembershipProvider {
                 .map(orgId -> {
                     var org  = myOrgCollection.find(orgId);
                     var role = org.memberRole(userId);
-                    return new Membership(orgId, org.name(), role, orgId.equals(activeOrg));
+                    return new Membership(orgId, org.name(), null, role, orgId.equals(activeOrg));
                 })
                 .toList();
     }
@@ -328,6 +331,12 @@ public interface MembershipProvider {
     void addMember(String userId, BsonValue teamId, String role);
 
     /**
+     * Adds a user with the role and the application roles of an invitation (since 9.19.0).
+     * Default: addMember(userId, teamId, role), then updateMemberAppRoles when appRoles is not empty.
+     */
+    default void addMember(String userId, BsonValue teamId, String role, List<String> appRoles) { ... }
+
+    /**
      * Returns the user's currently active membership, or empty if none.
      * Consumed by every JWT issuance path.
      */
@@ -367,6 +376,16 @@ public interface MembershipProvider {
      */
     default void updateMemberRole(String userId, BsonValue teamId, String newRole) {
         throw new UnsupportedOperationException("updateMemberRole not implemented by this provider");
+    }
+
+    /**
+     * Replaces the application roles of a member within the given team (since 9.19.0).
+     * Called by PATCH /auth/member-role. An empty list removes them all.
+     * activeMembership, listMemberships and listTeamMembers return them in appRoles.
+     * Default: throws UnsupportedOperationException.
+     */
+    default void updateMemberAppRoles(String userId, BsonValue teamId, List<String> appRoles) {
+        throw new UnsupportedOperationException("updateMemberAppRoles not implemented by this provider");
     }
 
     /**
@@ -425,12 +444,13 @@ public interface MembershipProvider {
 // Tenant reference returned by createInitialTeam/createTeam — id is the native BsonValue
 public record TeamRef(BsonValue id, String displayName) {}
 
-// Snapshot of a single membership — teamId is the native BsonValue
-public record Membership(BsonValue teamId, String displayName, String role, boolean active) {}
+// Snapshot of a single membership — teamId is the native BsonValue.
+// appRoles is never null; a constructor without it gives an empty list (since 9.19.0)
+public record Membership(BsonValue teamId, String displayName, String description, String role, boolean active, List<String> appRoles) {}
 
 // A team member with display info denormalized from their user document,
 // returned by listTeamMembers — email is the member's identifier
-public record TeamMember(String email, String name, String role, Instant joinedAt) {}
+public record TeamMember(String email, String name, String role, Instant joinedAt, List<String> appRoles) {}
 ----
 
 === Built-in default provider
@@ -439,13 +459,13 @@ Since 9.12.0 `DefaultMembershipProvider` keeps who belongs to a team, and as wha
 
 [source,json]
 ----
-// teams collection — created by createInitialTeam / createTeam, written by addMember, removeMember, updateMemberRole
+// teams collection — created by createInitialTeam / createTeam, written by addMember, removeMember, updateMemberRole, updateMemberAppRoles
 {
   "_id":       { "$oid": "64a1b2c3d4e5f6a7b8c9d0e1" },
   "name":      "Acme Corp",
   "createdBy": "alice@example.com",
   "createdAt": { "$date": "…" },
-  "members":   [{ "userId": "alice@example.com", "role": "owner", "joinedAt": { "$date": "…" } }]
+  "members":   [{ "userId": "alice@example.com", "role": "owner", "appRoles": ["manager"], "joinedAt": { "$date": "…" } }]
 }
 
 // users collection — only the active team
@@ -485,6 +505,9 @@ Since 9.12.0 `DefaultMembershipProvider` keeps who belongs to a team, and as wha
 
 | `updateMemberRole`
 | Positional `$set members.$.role` on the team; what `@team.role` reads on the next request
+
+| `updateMemberAppRoles`
+| Positional `$set members.$.appRoles` on the team, `$unset` when the list is empty; what `@team.appRoles` reads on the next request
 
 | `listTeamMembers`
 | Reads `team.members[]`; batch-fetches (`$in`) the corresponding `users` documents to denormalize display names from `profile.name` / `profile.surname`

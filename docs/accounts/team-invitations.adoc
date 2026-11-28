@@ -48,11 +48,14 @@ Authorization: Bearer <token>
 Content-Type: application/json
 
 {
-  "email":  "bob@example.com",
-  "role":   "member",
-  "locale": "it"
+  "email":    "bob@example.com",
+  "role":     "member",
+  "appRoles": ["manager"],
+  "locale":   "it"
 }
 ----
+
+`appRoles` is optional, since 9.19.0: the application roles the member gets when the invitation is accepted. An invalid name is refused with `400`. See link:/docs/accounts/multi-tenancy#application-roles[Application roles].
 
 `locale` is optional, since 9.17.1: the language of the invitation email. For a new user it is also stored on the user document the invitation creates, so the later emails reach them in the same language. For an existing user it is used only if the user has no `locale` of their own, and it is never stored. An invalid `locale` is refused with `400`. See link:/docs/accounts/email-templates#locale-resolution[Locale resolution].
 
@@ -84,6 +87,7 @@ The `auth_invitations` document schema:
   "token":     "64-char hex",
   "teamId":     {"$oid": "..."},
   "role":      "member",
+  "appRoles":  ["manager"],
   "isNewUser": true,
   "createdAt": {"$date": 1234567890},
   "expiresAt": {"$date": 1234567890}
@@ -122,6 +126,7 @@ Both parameters are required. The `(email, token)` pair is known only to the inv
   "email":     "bob@example.com",
   "teamName":   "Acme Corp",
   "role":      "member",
+  "appRoles":  ["manager"],
   "isNewUser": true,
   "expiresAt": "2026-06-24T10:00:00Z"
 }
@@ -280,8 +285,8 @@ Authorization: Bearer <token>
 [source,json]
 ----
 [
-  { "email": "bob@example.com",   "role": "member", "isNewUser": true,  "createdAt": "2026-01-01T00:00:00Z", "expiresAt": "2026-01-08T00:00:00Z" },
-  { "email": "carol@example.com", "role": "member", "isNewUser": false, "createdAt": "2026-01-02T00:00:00Z", "expiresAt": "2026-01-09T00:00:00Z" }
+  { "email": "bob@example.com",   "role": "member", "appRoles": ["manager"], "isNewUser": true,  "createdAt": "2026-01-01T00:00:00Z", "expiresAt": "2026-01-08T00:00:00Z" },
+  { "email": "carol@example.com", "role": "member", "appRoles": [],          "isNewUser": false, "createdAt": "2026-01-02T00:00:00Z", "expiresAt": "2026-01-09T00:00:00Z" }
 ]
 ----
 
@@ -298,7 +303,7 @@ Disabled when `accountsConfig.membership-endpoints-enabled: false`.
 
 `GET /auth/team/members`: requires authentication.
 
-Returns the members of the caller's active team: email, name, role and `joinedAt`, with the name read from each member's `profile`. The caller cannot ask for another team. Every member of the team can read the list, an `owner` and a regular member alike.
+Returns the members of the caller's active team: email, name, role, `appRoles` and `joinedAt`, with the name read from each member's `profile`. The caller cannot ask for another team. Every member of the team can read the list, an `owner` and a regular member alike.
 
 === Request
 
@@ -313,8 +318,8 @@ Authorization: Bearer <token>
 [source,json]
 ----
 [
-  { "email": "alice@acme.com", "name": "Alice Rossi", "role": "owner",  "joinedAt": "2026-01-01T00:00:00Z" },
-  { "email": "bob@acme.com",   "name": "Bob Smith",   "role": "member", "joinedAt": "2026-01-02T00:00:00Z" }
+  { "email": "alice@acme.com", "name": "Alice Rossi", "role": "owner",  "appRoles": [],          "joinedAt": "2026-01-01T00:00:00Z" },
+  { "email": "bob@acme.com",   "name": "Bob Smith",   "role": "member", "appRoles": ["manager"], "joinedAt": "2026-01-02T00:00:00Z" }
 ]
 ----
 
@@ -381,14 +386,24 @@ Content-Type: application/json
 
 `role` must be one of: the configured `member-role-name` (default `"member"`) or the configured `ownership-role` (default `"owner"`).
 
+Since 9.19.0 the body can carry `appRoles`, the member's application roles. They replace the ones the member has; `[]` removes them all. `role` and `appRoles` are each optional, but one of them is required:
+
+[source,json]
+----
+{ "email": "bob@example.com", "appRoles": ["manager", "reviewer"] }
+----
+
+See link:/docs/accounts/multi-tenancy#application-roles[Application roles] for the valid names.
+
 IMPORTANT: The `admin` role is a system-level ACL role and cannot be assigned as a team role via this endpoint.
 
 === Server-side steps
 
 . Authorize the caller (must be `owner` of their active team).
-. Validate `role`: it must be `memberRoleName` or `ownershipRole`, otherwise `400 Bad Request`.
+. Validate `role`, when present: it must be `memberRoleName` or `ownershipRole`, otherwise `400 Bad Request`.
+. Validate `appRoles`, when present, otherwise `400 Bad Request`.
 . Verify the target user is a member of the caller's team, `404 Not Found` otherwise.
-. Call `MembershipProvider.updateMemberRole(email, teamId, newRole)`.
+. Call `MembershipProvider.updateMemberRole(email, teamId, newRole)` when `role` is present, and `MembershipProvider.updateMemberAppRoles(email, teamId, appRoles)` when `appRoles` is present.
 . Return `200 OK`.
 
 === Error responses
@@ -396,7 +411,7 @@ IMPORTANT: The `admin` role is a system-level ACL role and cannot be assigned as
 |===
 | Status | Reason
 
-| `400` | Missing fields; or `role` not in `[memberRoleName, ownershipRole]`
+| `400` | Missing `email`, or neither `role` nor `appRoles`; `role` not in `[memberRoleName, ownershipRole]`; an invalid `appRoles` name
 | `403` | Caller does not have `owner` role
 | `404` | Target user is not a member of the caller's team
 |===

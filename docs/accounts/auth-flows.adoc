@@ -518,10 +518,10 @@ sequenceDiagram
 
 *Flow:*
 
-1. Frontend builds authorize URL with optional `pendingInviteToken`, `consentsAccepted`, `returnTo`.
+1. Frontend builds authorize URL with optional `pendingInviteToken`, `consentsAccepted`, `returnTo`, `locale`.
 2. Backend stores CSRF state token, redirects to provider.
 3. Provider redirects back with authorization code.
-4. Backend exchanges code for user profile, finds or creates user.
+4. Backend exchanges code for user profile, finds or creates user. If the user has no `locale`, it gets the language of the login (since 9.19.0, see below).
 5. If user is `$unauthenticated` (invited, or self-registered and not verified yet): clear the document's password, record the provider in `socialAuths`, then activate via `MembershipProvider.activateViaOAuth()`. The password on an unverified document was set by whoever registered the address, who never proved they own it; the provider just did, for the person signing in. Keeping it would let anyone pre-register a victim's address and log in with Basic auth once the victim activates the account through OAuth (since 9.13.0, GHSA-m7m7-gjxg-cjmm). The owner sets a password afterwards with `POST /auth/forgot-password` or `PATCH /auth/change-password`.
 6. If user is NOT `$unauthenticated` and `pendingInviteToken` is present (existing invited user): accept invitation via `auth_invitations`, call `addMember()`.
 7. Issue JWT, set the auth cookie, and redirect to `frontend-app-url` — or to `returnTo` when the flow carried one — with the token also appended as a URL fragment.
@@ -529,6 +529,10 @@ sequenceDiagram
 `returnTo` is for a sign-in that starts somewhere other than the tenant's own app. The OAuth authorization page RESTHeart serves uses it: its "continue with ..." buttons leave for `/auth/oauth/authorize/{provider}?returnTo=<this page, with the OAuth parameters untouched>`, and the callback brings the browser back there with the token in the fragment, where the page completes the authorization code flow (see link:/docs/security/oauth#_step_1_authorization_request[OAuth 2.0 / 2.1]).
 
 CAUTION: `returnTo` must be a path on this host. An absolute URL is refused, and so is `//elsewhere`, which a browser reads as another host. The check is made when the flow starts, not when it ends: the value decides where a freshly issued token is delivered, so a redirect this service can be talked into would hand that token to whoever asked.
+
+*The language of the login.* Since 9.19.0 the OAuth login records the user's language, like a registration does. It is the `locale` query parameter when the frontend sends one, else the first language of the browser's `Accept-Language`, by `q` and reduced to its main part: `it-IT,it;q=0.9` gives `it`. The authorize URL is opened by the browser itself, so the header is the user's and the frontend needs to send nothing.
+
+The callback writes it as the user's `locale` only if the user has none: a language the user chose always wins. A `locale` that is not a language code of 2 to 5 letters ends the flow at `frontend-error-url`. If the users collection's JSON Schema refuses `locale`, the language is not written and the login goes on. See link:/docs/accounts/email-templates#locale-resolution[Locale resolution].
 
 NOTE: Since RESTHeart 9.5, `OAuthCallback` hands the token back two ways on the same redirect: the `rh_auth` HttpOnly cookie (unchanged, for same-site frontends) **and** a `#access_token=...` URL fragment (for frontends using in-memory Bearer-token session handling, which can't rely on a cross-origin cookie — see link:/docs/security/how-clients-authenticate#choosing-how-to-deliver-the-token[Choosing How to Deliver the Token]). The frontend reads `location.hash` on landing and clears it via `history.replaceState`.
 

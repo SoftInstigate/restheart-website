@@ -43,7 +43,7 @@ Since 9.12.0 who belongs to a team, and as what, is kept in one place: the team'
   "createdAt": { "$date": "…" },
   "members": [
     { "userId": "alice@example.com", "role": "owner",  "joinedAt": { "$date": "…" } },  // membership role
-    { "userId": "bob@example.com",   "role": "member", "joinedAt": { "$date": "…" } }
+    { "userId": "bob@example.com",   "role": "member", "appRoles": ["manager"], "joinedAt": { "$date": "…" } }
   ]
 }
 
@@ -56,6 +56,7 @@ Since 9.12.0 who belongs to a team, and as what, is kept in one place: the team'
 ----
 NOTE: `roles` contains the *system ACL role* (e.g. `user`), not the membership role.
 The membership role (`owner`/`member`) is per-team and stored in the team's `members`; `@team.role` reads it from there.
+`appRoles` is optional: the application's own roles in the team, since 9.19.0. See <<application-roles>>.
 
 A membership exists only in the team's `members`: a user listed nowhere in them cannot use the team, and has no active membership while that team is the active one. Before 9.12.0 the user document also carried a `teams` array and `team.role`; they are neither read nor written any more, and `accountsConfig.migrate-memberships` removes them from existing data (see xref:configuration.adoc[Configuration]).
 Custom providers can use a different identifier type — see xref:membership-providers.adoc[Custom Membership Providers].
@@ -92,8 +93,8 @@ Authorization: Bearer <token>
 [source,json]
 ----
 [
-  { "id": {"$oid": "64a1b2c3d4e5f6a7b8c9d0e1"}, "name": "Acme Corp",  "description": "Main workspace", "role": "owner",  "active": true  },
-  { "id": {"$oid": "64a1b2c3d4e5f6a7b8c9d0e2"}, "name": "Other Corp", "role": "member", "active": false }
+  { "id": {"$oid": "64a1b2c3d4e5f6a7b8c9d0e1"}, "name": "Acme Corp",  "description": "Main workspace", "role": "owner",  "active": true,  "appRoles": [] },
+  { "id": {"$oid": "64a1b2c3d4e5f6a7b8c9d0e2"}, "name": "Other Corp", "role": "member", "active": false, "appRoles": ["manager"] }
 ]
 ----
 
@@ -124,12 +125,12 @@ The `teamId` value must be in MongoDB extended JSON format, matching the `id` fi
 
 On success (`200 OK`):
 
-* The response body carries the new active team as `{_id, role}`, under the key set by `team-claim-name` (default `team`).
+* The response body carries the new active team as `{_id, role, appRoles}`, under the key set by `team-claim-name` (default `team`).
 * The reissued JWT is delivered per the optional `delivery` query parameter — `cookie` (default; `Set-Cookie` carries the new JWT) or `body` (since 9.6.0; `access_token`/`token_type`/`expires_in` in the response body plus the `Auth-Token` header, no cookie).
 
 [source,json]
 ----
-{ "team": { "_id": {"$oid": "64a1b2c3d4e5f6a7b8c9d0e2"}, "role": "owner" } }
+{ "team": { "_id": {"$oid": "64a1b2c3d4e5f6a7b8c9d0e2"}, "role": "owner", "appRoles": [] } }
 ----
 
 ==== Error responses
@@ -154,7 +155,7 @@ authService.getTeams()  // GET /auth/teams
 // 2. User picks a different team
 authService.switchTeam(teamId)  // POST /auth/switch-team
   .subscribe(res => {
-    this.activeTeam.set(res.team);  // { _id, role }
+    this.activeTeam.set(res.team);  // { _id, role, appRoles }
     router.navigate(['/time']);
   });
 ----
@@ -172,11 +173,11 @@ Since 9.18.0. `@team` is the active team. `@teams` is every team the caller belo
 |===
 |variable |value
 |`@teams`
-|an array of `{ _id, role }`, one for each team
+|an array of `{ _id, role, appRoles }`, one for each team
 |`@teams._id`
 |the ids of all the caller's teams
 |`@teams.<role>`
-|the ids of the teams where the caller has that role, e.g. `@teams.owner`
+|the ids of the teams where the caller has that role, e.g. `@teams.owner`, or that application role, e.g. `@teams.manager` (since 9.19.0)
 |===
 
 Use it when a client works in several teams at once, like an agent with an API key. The document keeps its team in a field, and the client names the team in the request.
@@ -201,6 +202,45 @@ in(value=@request.body.team, array=@teams.owner)
 A body that is an array is refused by this rule. A caller in no team, or a failure reading the memberships, gives an empty array, which matches nothing. When a user leaves a team, or their role changes, the next request sees it.
 
 The name follows `team-claim-name`, with an `s`: with `team-claim-name: org` the variable is `@orgs`.
+
+[#application-roles]
+=== Application roles: appRoles
+
+Since 9.19.0. A membership has one role, `owner` or `member`. An application often needs roles of its own inside a team: a project manager, a reviewer, a billing contact. Keep them in `appRoles`, an array of names, next to `role`.
+
+restheart-accounts stores the names and gives them to ACL rules. It does not interpret them.
+
+An owner sets them with `PATCH /auth/member-role`, and an invitation can carry them. See xref:team-invitations.adoc[Team Invitations].
+
+[options="header"]
+[cols="1,3"]
+|===
+|variable |value
+|`@team.appRoles`
+|the caller's application roles in the active team, always an array, empty when there are none
+|`@teams.<appRole>`
+|the ids of the teams where the caller has that application role, e.g. `@teams.manager`
+|===
+
+Only a manager of the active team can insert:
+
+[source]
+----
+in(value='manager', array=@team.appRoles)
+----
+
+Reads see the documents of the teams where the caller is a manager:
+
+[source,json]
+----
+{ "readFilter": { "team": { "$in": "@teams.manager" } } }
+----
+
+A change of `appRoles` is seen by the next request, with the same token.
+
+A name is free, with a few exceptions that keep `@teams.<name>` unambiguous. It cannot be blank, contain `.` or start with `$`. It cannot be `_id`, nor the `ownership-role` or the `member-role-name`. Names are trimmed and keep their case; duplicates are dropped.
+
+`GET /auth/teams`, `POST /auth/switch-team` and `GET /auth/team/members` return `appRoles`, an empty array when there are none.
 
 === ACL considerations
 
