@@ -121,6 +121,19 @@ The server resolves the variable when the session opens. It never reads it from 
 
 The comparison is between values of the same type: an `ObjectId` owner matches an `ObjectId` `_id`, and does not match its string form.
 
+Since v9.19.1 the same holds for every variable the server resolves from the session alone, not only `@user`. With restheart-accounts, `@team._id` keeps the teams apart on one cursor:
+
+[source,json]
+----
+{
+  "uri": "live",
+  "stages": [ { "_$match": { "operationType": { "_$in": ["insert", "update", "replace"] } } } ],
+  "notify_when": { "fullDocument::team": { "$var": "@team._id" } }
+}
+----
+
+A variable of the request, such as `@qparams`, does not count: the client chooses its value. A plugin's variable counts when its `VarResolver` declares the scope `LISTING`, see link:/docs/security/permissions[Permissions].
+
 ==== Field path notation
 
 The `notify_when` key uses `::` to separate the top-level change event field from the dotted path within it:
@@ -156,7 +169,7 @@ The `notify_when` key uses `::` to separate the top-level change event field fro
 
 [WARNING]
 ====
-**`notify_when` on a variable of the request does not keep users apart.** The client binds `?tid=` itself, and can bind any value it can name. To keep users apart, use `notify_when` on a `@user` variable (see <<notify-when-user>>), or a stage that matches on one.
+**`notify_when` on a variable of the request does not keep users apart.** The client binds `?tid=` itself, and can bind any value it can name. To keep users apart, use `notify_when` on a variable of the session, such as `@user._id` or `@team._id` (see <<notify-when-user>>), or a stage that matches on one.
 ====
 
 [[permissions]]
@@ -164,7 +177,7 @@ The `notify_when` key uses `::` to separate the top-level change event field fro
 
 Since v9.16 change streams do not apply the `readFilter` and `projectResponse` of the permission, as aggregations do not (see link:/docs/mongodb-rest/aggregations#aggregations-and-permissions[Aggregations and permissions]). The stream segregates the events itself, so that every client of a stream shares one cursor:
 
-* with `notify_when` on a `@user` variable;
+* with `notify_when` on a variable of the session, such as `@user._id` or, since v9.19.1, `@team._id`;
 * or with stages that use `@user` or `@mongoPermissions`.
 
 To hide fields, the stages use `$project`, the same for every client.
