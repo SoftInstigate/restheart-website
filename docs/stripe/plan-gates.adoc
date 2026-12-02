@@ -128,6 +128,20 @@ They are internal identifiers with no use in an authorization decision.
   priority: 90
 ----
 
+`@subscription` describes the caller's active team. A client that writes in every team of its user, such as an agent's API key, cannot be checked with it in the other teams. Since 9.20.0 `@teams.licensed`, from restheart-accounts, lists the ids of the teams where the caller holds a seat:
+
+[source,yaml]
+----
+# 6. Licensed in the team the document names, whichever team is active
+- role: agent
+  predicate: >
+    path(path="/api/editor") and method(value="POST")
+    and in(value=@request.body.team, array=@teams.licensed)
+  priority: 100
+----
+
+See link:/docs/accounts/multi-tenancy#seats-in-every-team[Seats in every team].
+
 === Comparing numbers
 
 `equals` compares its operands *as strings*, which is wrong for thresholds: as strings, `"10" < "9"`.

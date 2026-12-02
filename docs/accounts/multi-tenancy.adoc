@@ -178,6 +178,8 @@ Since 9.18.0. `@team` is the active team. `@teams` is every team the caller belo
 |the ids of all the caller's teams
 |`@teams.<role>`
 |the ids of the teams where the caller has that role, e.g. `@teams.owner`, or that application role, e.g. `@teams.manager` (since 9.19.0)
+|`@teams.licensed`
+|the ids of the teams where the caller holds a seat licence (since 9.20.0): see <<seats-in-every-team>>
 |===
 
 Use it when a client works in several teams at once, like an agent with an API key. The document keeps its team in a field, and the client names the team in the request.
@@ -198,6 +200,31 @@ Reads see the documents of all the caller's teams. Changes are allowed only in t
 ----
 in(value=@request.body.team, array=@teams.owner)
 ----
+
+[#seats-in-every-team]
+==== Seats in every team: @team.licensed and @teams.licensed
+
+Since 9.20.0. restheart-stripe keeps the seat licence of a member as `licensed: true` on the team's `members` entry. restheart-accounts reads it from the same entry:
+
+* `@team.licensed`: whether the caller holds a licence in the active team;
+* `@teams.licensed`: the ids of the teams where the caller holds one.
+
+`@subscription.licensed`, from restheart-stripe, answers for the active team only. A client that writes in every team of its user, such as an agent's API key, needs `@teams.licensed`. Owners are let in too, so that they can always fix the seats:
+
+[source]
+----
+path('/issues') and method(POST)
+and (in(value=@request.body.team, array=@teams.licensed) or in(value=@request.body.team, array=@teams.owner))
+----
+
+[source,json]
+----
+{ "writeFilter": { "$or": [ { "team": { "$in": "@teams.licensed" } }, { "team": { "$in": "@teams.owner" } } ] } }
+----
+
+The documents of `@team` and `@teams` keep their shape, `{ _id, role, appRoles }`. They also go into tokens and into the switch-team response, where a licence would go stale, so `licensed` is read only as a path, at every request. Without restheart-stripe it is always `false`.
+
+`licensed` is reserved: it cannot be the name of an application role, as `_id` and the membership roles cannot.
 
 A body that is an array is refused by this rule. A caller in no team, or a failure reading the memberships, gives an empty array, which matches nothing. When a user leaves a team, or their role changes, the next request sees it.
 
