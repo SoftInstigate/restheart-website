@@ -189,9 +189,44 @@ RESTHeart extends the undertow predicate language with additional predicates spe
 |`bson-request-array-is-subset`
 |Array property must be subset of allowed values
 |`bson-request-array-is-subset(key=roles, values={'user','admin'})`
+|`bson-request-is-array`
+|The request body is an array: a bulk write (since 9.20.0)
+|`bson-request-is-array()`
+|`bson-request-is-document`
+|The request body is a single document (since 9.20.0)
+|`bson-request-is-document()`
 |===
 
 NOTE: When using BSON predicates with values, use valid JSON/BSON syntax: `"1"` for strings, `1` for numbers, `{"foo":"bar"}` for objects.
+
+[[bulk-insert]]
+===== A bulk insert is evaluated document by document
+
+A `POST` of an array to a collection writes several documents. Since 9.20.0 a permission is evaluated once for each document of the array, and the request passes only if every document passes. Nothing is written when one document fails.
+
+While a document is evaluated, `@request.body` and the `bson-request-*` predicates above read that document. A typical multi-tenant rule then works for a bulk insert as it does for a single document:
+
+[source]
+----
+path('/comments') and method(POST) and in(value=@request.body.team, array=@teams._id)
+----
+
+`POST /comments` with `[{"team": …}, {"team": …}]` passes when every document names one of the caller's teams.
+
+`bson-request-is-array()` and `bson-request-is-document()` read the whole body, also during the evaluation of each document. They make a rule state the kind of write it allows:
+
+[source]
+----
+# single documents only
+path('/orders') and method(POST) and bson-request-is-document()
+
+# bulk inserts for the importer role only
+path('/orders') and method(POST) and bson-request-is-array() and roles(importer)
+----
+
+A `PATCH` with an array is an update pipeline, one update, and is evaluated once, as before.
+
+WARNING: Before 9.20.0 a rule that reads `@request.body.<field>` refused every bulk insert, since an array has no such field. From 9.20.0 the same rule accepts a bulk insert whose documents pass. To keep refusing bulk inserts, add `not bson-request-is-array()` to the rule. During the evaluation of each document `@request.body.0.<field>` no longer addresses the first document of the array.
 
 ===== Other Custom Predicates
 
@@ -296,7 +331,7 @@ NOTE: For an authenticated account with no roles, `@roles` is an empty array. An
 |`@request`
 |Request properties (e.g., `@request.remoteIp`)
 |`@request.body`
-|Request body content for fine-grained authorization (e.g., `@request.body.amount`, `@request.body.items.0`)
+|Request body content for fine-grained authorization (e.g., `@request.body.amount`, `@request.body.items.0`). On a bulk insert, the document being evaluated: see <<bulk-insert>>
 |`@qparams['key']`
 |Query parameter value by key (e.g., `@qparams['category']`, `@qparams['status']`)
 |`@rnd(bits)`

@@ -260,6 +260,14 @@ The action left open says what it depends on: `depends_on` lists the arguments t
 
 The unfiltered catalog gives each resource's actions with the arguments each one requires: its required params, its `depends_on`, and `body` for a write. A signed write reads `"create": ["ticket", "body"]`.
 
+Since 9.20.0 the catalog also reads what a rule takes from the body:
+
+* a rule that reads `@request.body.<field>` puts `body` in `depends_on`, as the `bson-request-*` predicates already did;
+* the body fields that every rule that could apply reads, such as `team` in `in(value=@request.body.team, array=@teams._id)`, are listed in `body_requires`, and the action's `body_schema` requires them. A field that a rule writes with `mergeRequest` is not among them;
+* when every rule that could apply refuses an array, with `not bson-request-is-array()` or `bson-request-is-document()`, the `create` action gets `single_document: true` and its description says _one document per call_. The catalog reads this off a predicate with no `or`: with one, an array may pass by another branch, and the catalog keeps announcing it.
+
+A bulk insert is evaluated document by document: see link:/docs/security/permissions#bulk-insert[A bulk insert is evaluated document by document].
+
 The opposite holds for anything the catalog *can* work out. A condition on who is asking is decided exactly:
 
 [source,json]
