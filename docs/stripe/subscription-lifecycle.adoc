@@ -66,6 +66,8 @@ Content-Type: application/json
 { "url": "https://checkout.stripe.com/c/pay/cs_test_..." }
 ----
 
+`quantity` is optional, since 9.20.0, for a plan with `seats.mode: per_seat`: the seats to buy. See link:/docs/stripe/plans-and-seats#seats-at-checkout[Choosing the seats at checkout].
+
 `locale` is optional, since 9.17.1: the language of the Checkout page, a code of 2 to 5 letters. Without it the page is in the language of the billing contact, when they have one, else Stripe follows the browser. An invalid `locale` is refused with `400`. See link:/docs/stripe/configuration#_language_of_the_emails[Language of the emails].
 
 Redirect the browser to that URL. Stripe hosts the payment page — card details never reach your server.
@@ -78,7 +80,7 @@ Redirect the browser to that URL. Stripe hosts the payment page — card details
 | Session created; `url` is in the body.
 
 | `400`
-| Missing/invalid `plan` or `interval`, or that plan is not purchasable for that interval.
+| Missing/invalid `plan` or `interval`, that plan is not purchasable for that interval, or `quantity` is not an integer or out of bounds (since 9.20.0).
 
 | `401`
 | Not authenticated.

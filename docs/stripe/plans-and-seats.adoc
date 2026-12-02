@@ -52,6 +52,9 @@ Raising a price never means changing your override file.
 | `seats`
 | Seat model — see <<seat-modes>>.
 
+| `adjustable-quantity`
+| For a `per_seat` plan, whether the buyer can change the quantity on the Checkout page. Default `true`. With `false` Checkout shows the seats the application chose with `quantity`, without the control. Since 9.20.0. See <<seats-at-checkout>>.
+
 | `limits`
 | Free-form application limits. The module stores and serves them; it does not enforce them.
 |===
@@ -76,7 +79,7 @@ The catalog exists so the value lives in one place rather than being hard-coded 
 | `capped`
 | A fixed number of seats included in the plan price. `max` is the limit. Quantity at Stripe is always `1` — the plan price already covers the cap.
 
-| `per-seat`
+| `per_seat`
 | The customer buys a quantity, and pays per seat. The limit *is* the purchased quantity. `max`, if present, is an optional upper bound on what may be purchased.
 
 | `unlimited`
@@ -93,7 +96,7 @@ gold:
 # customer buys N seats, pays N × price
 enterprise:
   price-id-monthly: price_per_seat
-  seats: { mode: per-seat, max: 500 }
+  seats: { mode: per_seat, max: 500 }
 
 # no limit
 unlimited-plan:
@@ -106,8 +109,38 @@ unlimited-plan:
 In `capped` mode the Checkout session disables quantity adjustment.
 If it were adjustable, a buyer could set quantity to 5 on a "10 seats included" price and get 50 seats for 5× the price of a plan that was never meant to scale that way.
 
-In `per-seat` mode it is enabled, pre-filled with the current licensed count.
+In `per_seat` mode it is enabled, pre-filled with the current licensed count, unless the request sets `quantity` or the plan sets `adjustable-quantity: false`. Since 9.20.0 its minimum is the licensed count and its maximum `max`, or 1000.
 ====
+
+WARNING: The mode is written with an underscore, `per_seat`. An unrecognised mode, such as `per-seat`, falls back to `unlimited`.
+
+[#seats-at-checkout]
+=== Choosing the seats at checkout
+
+Since 9.20.0. On a `per_seat` plan, `POST /stripe/checkout` takes the seats to buy in `quantity`:
+
+[source,http]
+----
+POST /stripe/checkout
+Authorization: Bearer <token>
+Content-Type: application/json
+
+{ "plan": "pro", "interval": "month", "quantity": 3 }
+----
+
+`quantity` must be at least the licensed count and at least 1, and at most `max`, or 1000 when the plan sets none. Out of these bounds the answer is `400`, with a message that names the bound, for instance _seats must be at least 3: the seats in use_. The check comes before anything is created on Stripe. Without `quantity` the checkout starts from the licensed count.
+
+With `adjustable-quantity: false` the Checkout page shows that number without a quantity control, so the buyer pays for the seats the application asked for:
+
+[source,yaml]
+----
+pro:
+  price-id-monthly: price_pro
+  seats: { mode: per_seat }
+  adjustable-quantity: false
+----
+
+After the checkout the seats change in the Customer Portal, where Stripe shows the amount and the customer confirms it. What the portal allows (quantity updates, prorations, decreases at the end of the period) is its configuration in the Stripe Dashboard. The webhook reads the new quantity into the seat limit.
 
 === Seat licensing
 
@@ -202,7 +235,7 @@ An entity can end up with more licences than seats without anyone doing anything
 
 * a subscription is downgraded from `gold` (10 seats) to `free` (1 seat);
 * a subscription is cancelled and the entity falls back to `default-plan`;
-* a `per-seat` quantity is reduced in the Customer Portal.
+* a `per_seat` quantity is reduced in the Customer Portal.
 
 When that happens the module records *when* it happened, and stops there.
 
