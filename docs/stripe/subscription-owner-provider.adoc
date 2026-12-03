@@ -46,7 +46,7 @@ Document shape:
     "seats":                  1,
     "cancel_at_period_end":   false,
     "over_limit_since":       null,
-    "last_applied_event_at":  { "$date": 1771063200000 }
+    "sync_rev":               4
   },
   "members": [
     { "userId": "alice@acme.example", "role": "owner",  "licensed": true  },
@@ -57,9 +57,9 @@ Document shape:
 
 [NOTE]
 ====
-`last_applied_event_at` is bookkeeping, not state: it is what makes out-of-order and redelivered webhooks safe (see xref:webhooks.adoc#_ordering_and_idempotency[Ordering and idempotency]).
+`sync_rev` is bookkeeping, not state: the revision of the stored subscription, which makes two webhook deliveries processed at once safe (see xref:webhooks.adoc#state-from-stripe[The subscription state is read from Stripe]). Since 9.21.0; before, the field was `last_applied_event_at`, which is removed from each document at its next sync.
 
-It is stored *next to* the subscription state rather than inside it, so it can never leak into `GET /stripe/subscription` or `@subscription`.
+It never appears in `GET /stripe/subscription` or `@subscription`. The same holds for `trial_will_end_notified_for` and `trial_will_end_notified_at`, the record of the trial notice.
 ====
 
 `stripe_customer_id` carries a *unique, sparse* index, created at startup.
@@ -100,11 +100,14 @@ If none of these apply, the default is likely fine.
 | `readSubscription(owner, defaultPlanId)`
 | Current state; never `null`.
 
-| `writeSubscription(owner, state, appliedAt)`
-| Replace the state, unless a newer update was already applied.
+| `readStoredSubscription(owner, defaultPlanId)`
+| The state together with its revision, read in one go. Since 9.21.0.
 
-| `patchSubscription(owner, changes, appliedAt)`
-| Partial update, same staleness rule.
+| `writeSubscription(owner, state, revision)`
+| Replace the state if its revision is still `revision`, and increment it. Since 9.21.0; before it took the event time.
+
+| `markTrialWillEndNotified(owner, trialEnd)`
+| Record the trial notice for this trial end; `true` the first time only. Since 9.21.0.
 
 | `grantLicense(owner, userId, limit)`
 | Grant a seat licence. *Must test availability and write atomically.*
@@ -129,17 +132,20 @@ Callers use the return value, so a losing racer transparently proceeds with the 
 A read followed by a separate write is a race: two concurrent grants on the last seat both see one free and both succeed.
 Recompute the count inside the same conditional update.
 
-*3. `writeSubscription` / `patchSubscription` must honour `appliedAt`.*
-Stripe delivers out of order and retries.
-Apply the change only if `appliedAt` is newer than the last applied timestamp, and return `false` when you skip.
-Returning `false` is *not* an error — the webhook answers `200` either way, because a superseded event needs no retry.
+*3. `writeSubscription` must be conditional on the revision.*
+Since 9.21.0 the state is read from Stripe at each event, and two deliveries can be processed at once.
+`readStoredSubscription` returns the state and its revision from one read; `writeSubscription` writes only if the stored revision is still the one passed, increments it in the same operation, and returns `false` otherwise.
+On `false` the module reads the revision and Stripe again, so do not retry inside the provider.
+A state stored before 9.21.0 has no revision: treat it as `0`.
 
 [WARNING]
 ====
-Ignoring `appliedAt` produces the worst class of billing bug: a stale `subscription.updated` arriving after a `subscription.deleted` silently resurrects a cancelled subscription, and a customer keeps paid access indefinitely.
+A `writeSubscription` that ignores the revision brings back the bug the revision exists for: a sync that read Stripe first and writes last leaves the older state, for instance `past_due` over `active`.
 
-It will not show up in testing, because events arrive in order when you are the only user.
+It will not show up in testing, because deliveries do not overlap when you are the only user.
 ====
+
+`patchSubscription` and the `appliedAt` argument are gone in 9.21.0. Stripe says not to order events by their `created` time, which has a resolution of one second.
 
 === Registering a custom provider
 

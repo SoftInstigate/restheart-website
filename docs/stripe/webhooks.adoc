@@ -8,6 +8,8 @@ applies_to: restheart
 
 `POST /stripe/webhook` receives Stripe events and applies them — updating subscription state or order status, recording transactions.
 
+For subscriptions an event is a signal, not the data: at each event the module reads the customer's subscription from Stripe and stores that. See <<state-from-stripe>>.
+
 It is the mechanism that makes billing actually work: Checkout only opens a payment page, and nothing in the application changes until Stripe tells the server what happened.
 
 [IMPORTANT]
@@ -31,13 +33,13 @@ A request without a valid signature is rejected before anything is parsed.
 | Code | Meaning
 
 | `200`
-| Event verified. Handled, ignored, or skipped as stale — all are success.
+| Event verified. Handled or ignored, whether or not it changed anything: a duplicate finds the state already there.
 
 | `400`
 | Signature failed, header missing, or no webhook-secret configured.
 
 | `500`
-| Unexpected failure (e.g. MongoDB). Stripe will retry.
+| The event could not be applied: Stripe could not be read for the subscription state (since 9.21.0), or an unexpected failure (e.g. MongoDB). Nothing is written. Stripe will retry.
 |===
 
 === Events handled — Subscriptions
@@ -47,25 +49,20 @@ A request without a valid signature is rejected before anything is parsed.
 | Event | Effect
 
 | `checkout.session.completed`
-| Logged only. Stripe follows with `customer.subscription.created`.
+.6+| Syncs the entity with Stripe: reads the customer's subscription in force and stores its state. See <<state-from-stripe>>.
 
 | `customer.subscription.created`
-| Rebuilds full subscription state.
 
 | `customer.subscription.updated`
-| Plan change, renewal, quantity change, cancellation scheduling.
 
 | `customer.subscription.deleted`
-| Resets to `default-plan`, status `canceled`. Sends notification.
-
-| `customer.subscription.trial_will_end`
-| Sends the `trial-will-end` notification.
 
 | `invoice.payment_succeeded`
-| Status → `active`.
 
 | `invoice.payment_failed`
-| Status → `past_due`. Sends notification.
+
+| `customer.subscription.trial_will_end`
+| Syncs, then sends the `trial-will-end` notification, once for each trial end.
 
 | `product.updated`, `price.updated`
 | Invalidates the plans display cache.
@@ -122,9 +119,35 @@ charge.dispute.created
 
 `checkout.session.completed` appears in both lists — it is handled differently per mode.
 
+[#state-from-stripe]
+=== The subscription state is read from Stripe
+
+Since 9.21.0. Stripe delivers events in any order and more than once. It dates them to the second, and its documentation says not to use `created` to order them: the payload of an event is a snapshot that can be stale when it is processed.
+
+So the module takes only the customer id from an event. It then lists the customer's subscriptions on Stripe and stores the state of the one in force: status, price, seats, trial end, period end. Which event arrived, and in which order, does not change the result.
+
+What follows from it:
+
+* *An invoice event does not set the status.* A trial starts with a paid invoice of zero while the subscription is `trialing`. `invoice.payment_succeeded` and `invoice.payment_failed` start the same sync as the subscription events, and the status is the subscription's.
+* *The subscription in force* is the newest one of the customer that is not `canceled` or `incomplete_expired`. The end of an old subscription does not touch an entity that has started a new one. With none in force, an entity that had a subscription goes back to `default-plan` with status `canceled`.
+* *Notifications follow the change of the stored state.* `payment-failed` is sent when the status becomes `past_due`, `subscription-canceled` when a paid plan becomes the default one. A redelivered event finds the state already there and sends nothing.
+* *When Stripe cannot be read* the webhook answers `500` and writes nothing. Stripe delivers the event again, for up to three days in live mode.
+
+The webhook makes one call to the Stripe API for each of these events. The secret key needs read access to subscriptions.
+
+==== Two deliveries at the same time
+
+A read of Stripe is a picture of one moment. Two deliveries processed at once could read in one order and write in the other, and leave the older state.
+
+The write is therefore conditional. The stored subscription carries a revision, `sync_rev`. A sync reads the revision, then reads Stripe, then writes only if the revision has not changed, and increments it. If another sync wrote meanwhile, this one reads again. A write that succeeds was read from Stripe after every write already stored, so the newest read wins on any number of nodes, with no clock involved.
+
+==== Events that never arrive
+
+A sync runs when an event arrives. An event that Stripe gives up delivering leaves the state as it was until the next event of that customer. List such events with the Events API (`delivery_success=false`, the last 30 days) and resend them from the Dashboard or the CLI: any event of the customer corrects the state, since the state is read from Stripe.
+
 === Idempotency
 
-*Subscriptions* — every write is conditional on the event timestamp being newer than the last one applied to that entity. Out-of-order delivery and redelivery are both no-ops.
+*Subscriptions* — a sync stores what Stripe has now, so applying an event twice, or late, gives the same state. See <<state-from-stripe>>.
 
 *Products* — order status transitions are monotonic (the update filter asserts current status). The `transactions` collection has a unique index on `stripe_event_id`, so a redelivered event cannot double-record a refund.
 
