@@ -55,6 +55,9 @@ Raising a price never means changing your override file.
 | `adjustable-quantity`
 | For a `per_seat` plan, whether the buyer can change the quantity on the Checkout page. Default `true`. With `false` Checkout shows the seats the application chose with `quantity`, without the control. Since 9.20.0. See <<seats-at-checkout>>.
 
+| `managed-payments`
+| `true` to sell the plan through Stripe Managed Payments, Stripe as merchant of record. Default `false`. Since 9.21.0. See <<managed-payments>>.
+
 | `limits`
 | Free-form application limits. The module stores and serves them; it does not enforce them.
 |===
@@ -140,7 +143,81 @@ pro:
   adjustable-quantity: false
 ----
 
-After the checkout the seats change in the Customer Portal, where Stripe shows the amount and the customer confirms it. What the portal allows (quantity updates, prorations, decreases at the end of the period) is its configuration in the Stripe Dashboard. The webhook reads the new quantity into the seat limit.
+After the checkout the seats change on Stripe, where the customer sees the amount and confirms it: in the Customer Portal, or on its confirmation page opened by the application, see <<seats-from-the-application>>. The webhook reads the new quantity into the seat limit.
+
+[#seats-from-the-application]
+=== Changing the seats from the application
+
+Since 9.21.0. `POST /stripe/portal` takes the new number of seats in `seats`:
+
+[source,http]
+----
+POST /stripe/portal
+Authorization: Bearer <token>
+Content-Type: application/json
+
+{ "seats": 5 }
+----
+
+The URL returned opens Stripe's confirmation page for that quantity, instead of the home of the Customer Portal. The customer sees the amount and confirms; nothing changes until they do. Afterwards Stripe sends them back to `portal-return-url`.
+
+The request is checked before anything is created on Stripe:
+
+[cols="1,5",options="header"]
+|===
+| Code | When
+
+| `400`
+| `seats` is not an integer; it is below the licensed count or below 1; it is above `max`, or 1000 when the plan sets none; it is the current number.
+
+| `409`
+| The entity has no active subscription (the seats are chosen at checkout), or its plan is not `per_seat`.
+|===
+
+What the page does with the change is the configuration of the Customer Portal in the Stripe Dashboard: whether quantity updates are allowed, the proration of an increase, a decrease at the end of the period, and whether a change during a trial ends the trial. Subscription updates must be enabled there, with the plan's prices.
+
+[#auto-license]
+=== Licences granted by themselves
+
+Since 9.21.0. By default a licence is granted by an owner, see <<_seat_licensing>>. A plan with `seats.auto-license: true` grants them itself:
+
+[source,yaml]
+----
+pro:
+  price-id-monthly: price_pro
+  seats: { mode: per_seat, auto-license: true }
+----
+
+* Whoever joins the entity gets a licence at once when a seat is free: the user who creates it, an invitation accepted, an activation, an OAuth sign-in that accepts an invitation.
+* When the subscription changes (a trial starts, seats are added), the free seats go to the members without a licence, in the order they joined.
+* A member who is removed frees their seat.
+* When the seats go down below the licences held, the licences of the last members to join are revoked. The entity is never over its limit, so no `over-limit` notification is sent.
+
+With no seat free nothing is granted. `@subscription.seats.available` tells a rule whether there is one, for instance to allow an invitation only then. An owner can still grant and revoke by hand.
+
+The option works on any plan with a seat limit, the default plan included: a free plan with `seats: { mode: capped, max: 1, auto-license: true }` gives its one seat to the user who creates the entity.
+
+[#managed-payments]
+=== Managed Payments
+
+Since 9.21.0. With `managed-payments: true` the subscription Checkout of a plan is created with `managed_payments[enabled]`: Stripe sells as merchant of record. It calculates and collects the taxes of each country, issues the invoices and receipts to the customer, and handles disputes, for a fee on each payment.
+
+[source,yaml]
+----
+pro:
+  price-id-monthly: price_pro
+  managed-payments: true
+----
+
+It needs, on the Stripe side:
+
+* Managed Payments enabled in the account (*Settings → Managed Payments*);
+* a product with a tax code that is eligible for it, for instance `txcd_10103001`, SaaS for business use;
+* prices with `tax_behavior: exclusive` to add the tax to the price, or `inclusive` to include it. A price with none follows the account's default.
+
+Without them Stripe refuses the Checkout, and `POST /stripe/checkout` answers `502`. Only subscriptions created by such a Checkout are managed: the ones that exist stay as they are.
+
+On a multi-tenant deployment the option is part of the tenant's plans, like every other plan option. The products Checkout does not support it.
 
 === Seat licensing
 
